@@ -75,7 +75,7 @@ def _find_structured_review(event) -> dict | None:
 class CodexEngine(Engine):
     name = "codex"
     default_bin = "codex"
-    bin_env_var = "PR_REVIEWER_CODEX_BIN"
+    bin_env_var = "OPENWATCH_CODEX_BIN"
     finding_format = "codex"
 
     def preflight(self) -> list[str]:

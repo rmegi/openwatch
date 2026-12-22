@@ -1,4 +1,4 @@
-# pr-reviewer
+# openwatch
 
 Milestone 1 of the PR reviewer kickoff: review one PR revision with Codex and Claude, keep every
 result inspectable, and compare engines on the same input without rerunning them.
@@ -25,13 +25,13 @@ uv pip install -e '.[dev]'
 Review the PR's latest revision with both engines, two at a time:
 
 ```bash
-.venv/bin/pr-reviewer run --pr https://github.com/<owner>/<repo>/pull/<n> --engine codex --engine claude --jobs 2
+.venv/bin/openwatch run --pr https://github.com/<owner>/<repo>/pull/<n> --engine codex --engine claude --jobs 2
 ```
 
 Review a historical revision (for example, the head that Copilot commented on):
 
 ```bash
-.venv/bin/pr-reviewer run --pr <url> --head <sha> --base <sha> --engine codex
+.venv/bin/openwatch run --pr <url> --head <sha> --base <sha> --engine codex
 ```
 
 or put the same fields in a case file, `{"pr": "<url>", "base": "<sha>", "head": "<sha>"}`, and pass `--case case.json`.
@@ -39,7 +39,7 @@ or put the same fields in a case file, `{"pr": "<url>", "base": "<sha>", "head":
 Compare stored runs:
 
 ```bash
-.venv/bin/pr-reviewer compare --runs <run-id> <run-id>
+.venv/bin/openwatch compare --runs <run-id> <run-id>
 ```
 
 Other options: `--timeout` (seconds per engine, default 1800), `--codex-model`, `--codex-effort`,

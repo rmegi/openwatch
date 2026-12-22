@@ -111,7 +111,7 @@ def _extract_json(text: str):
 class ClaudeEngine(Engine):
     name = "claude"
     default_bin = "claude"
-    bin_env_var = "PR_REVIEWER_CLAUDE_BIN"
+    bin_env_var = "OPENWATCH_CLAUDE_BIN"
     finding_format = "claude-structured"
 
     def describe(self, ctx: EngineContext) -> dict:

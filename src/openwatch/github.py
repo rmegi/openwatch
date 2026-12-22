@@ -14,7 +14,7 @@ PR_FIELDS = "number,url,title,body,state,baseRefName,baseRefOid,headRefName,head
 
 
 def gh_bin() -> str:
-    return os.environ.get("PR_REVIEWER_GH_BIN", "gh")
+    return os.environ.get("OPENWATCH_GH_BIN", "gh")
 
 
 def parse_pr_url(url: str) -> tuple[str, str, int]:

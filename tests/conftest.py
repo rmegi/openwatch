@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from pr_reviewer.runner import ReviewTarget
+from openwatch.runner import ReviewTarget
 
 FAKES = Path(__file__).parent / "fakes"
 
@@ -67,8 +67,8 @@ def _wrapper(tmp_path: Path, name: str) -> str:
 
 @pytest.fixture
 def fake_engines(tmp_path, monkeypatch):
-    monkeypatch.setenv("PR_REVIEWER_CODEX_BIN", _wrapper(tmp_path, "codex"))
-    monkeypatch.setenv("PR_REVIEWER_CLAUDE_BIN", _wrapper(tmp_path, "claude"))
+    monkeypatch.setenv("OPENWATCH_CODEX_BIN", _wrapper(tmp_path, "codex"))
+    monkeypatch.setenv("OPENWATCH_CLAUDE_BIN", _wrapper(tmp_path, "claude"))
 
     def set_mode(mode: str):
         monkeypatch.setenv("FAKE_MODE", mode)

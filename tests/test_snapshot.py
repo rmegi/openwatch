@@ -1,8 +1,8 @@
 import pytest
 from conftest import git
 
-from pr_reviewer.github import parse_pr_url
-from pr_reviewer.snapshot import compare_fingerprints, fingerprint, prepare_snapshot
+from openwatch.github import parse_pr_url
+from openwatch.snapshot import compare_fingerprints, fingerprint, prepare_snapshot
 
 
 def test_parse_pr_url_variants():

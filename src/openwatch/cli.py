@@ -1,4 +1,4 @@
-"""pr-reviewer command line."""
+"""openwatch command line."""
 
 from __future__ import annotations
 
@@ -96,7 +96,7 @@ def cmd_compare(args) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(prog="pr-reviewer", description=__doc__)
+    parser = argparse.ArgumentParser(prog="openwatch", description=__doc__)
     parser.add_argument("--runs-dir", default="runs", help="where run results are stored (default: ./runs)")
     sub = parser.add_subparsers(dest="command", required=True)
 
@@ -113,7 +113,7 @@ def main(argv: list[str] | None = None) -> int:
     run.add_argument("--codex-effort", help="Codex reasoning effort, e.g. medium or high")
     run.add_argument("--claude-model")
     run.add_argument("--claude-effort", help="Claude effort level, if the installed CLI supports it")
-    run.add_argument("--cache-dir", help="repository cache (default: ~/.cache/pr-reviewer/repos)")
+    run.add_argument("--cache-dir", help="repository cache (default: ~/.cache/openwatch/repos)")
     run.set_defaults(func=cmd_run)
 
     cmp_ = sub.add_parser("compare", help="compare stored runs without rerunning engines")

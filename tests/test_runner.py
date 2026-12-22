@@ -4,9 +4,9 @@ import time
 
 import pytest
 
-from pr_reviewer.compare import render_comparison
-from pr_reviewer.engines import get_engine
-from pr_reviewer.runner import run_review
+from openwatch.compare import render_comparison
+from openwatch.engines import get_engine
+from openwatch.runner import run_review
 
 
 def review(target, tmp_path, engine, **kw):

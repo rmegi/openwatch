@@ -26,7 +26,7 @@ def git(*args: str, cwd: str | Path | None = None, timeout_s: float = 600) -> st
 
 def default_cache_root() -> Path:
     base = os.environ.get("XDG_CACHE_HOME") or str(Path.home() / ".cache")
-    return Path(base) / "pr-reviewer" / "repos"
+    return Path(base) / "openwatch" / "repos"
 
 
 def _has_commit(repo: Path, sha: str) -> bool:

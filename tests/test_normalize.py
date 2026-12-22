@@ -1,5 +1,5 @@
-from pr_reviewer.engines.codex import parse_review_text
-from pr_reviewer.normalize import normalize_findings
+from openwatch.engines.codex import parse_review_text
+from openwatch.normalize import normalize_findings
 
 CODEX_TEXT = """Overall the patch has one bug.
 
