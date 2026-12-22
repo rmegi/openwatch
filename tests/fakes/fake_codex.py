@@ -62,9 +62,17 @@ if MODE == "modify":
     with open(os.path.join(cwd, "a.py"), "a") as fh:
         fh.write("# touched\n")
 
+if MODE == "truncated":  # stream stops mid-review: no turn.completed, no final message file
+    emit({"type": "item.completed", "item": {"id": "i1", "type": "agent_message",
+                                             "text": "I will inspect the diff next."}})
+    sys.exit(0)
+
 text = {
     "findings": FINDINGS_TEXT, "modify": FINDINGS_TEXT,
     "clean": "I did not find any discrete, actionable bugs in this change.",
+    "clean_correct": "The patch looks correct. It only renames a local variable.",
+    "cannot_complete": "I could not complete the review because the repository files are inaccessible.",
+    "unrecognized": "The change rewrites average() to drop the empty-list branch.",
     "unparsed": FINDINGS_TEXT + "\n- [P2] A finding without a location\n",
     "no_response": "Reviewer failed to output a response.",
     "empty": "",
@@ -85,7 +93,7 @@ usage = {"input_tokens": 1200, "cached_input_tokens": 200, "output_tokens": 300}
 if MODE == "zero_usage":  # what codex exec review 0.179 actually reports
     usage = {k: 0 for k in usage}
 emit({"type": "turn.completed", "usage": usage})
-if out_file:
+if out_file and MODE != "no_last_file":
     with open(out_file, "w") as fh:
         fh.write(text)
 sys.exit(0)

@@ -8,7 +8,7 @@ import re
 import subprocess
 
 from ..procs import ProcResult
-from .base import Engine, EngineContext, EngineOutcome, tail
+from .base import Engine, EngineContext, EngineOutcome, tail, usage_from_counters
 
 PROMPT_VERSION = "claude-review-v1"
 BODY_LIMIT = 4000
@@ -192,24 +192,26 @@ class ClaudeEngine(Engine):
             outcome.engine_meta["stdout_tail"] = tail(stdout)
             return outcome
         if isinstance(envelope, list):  # some versions print an event list; the result is last
-            envelope = next((e for e in reversed(envelope) if isinstance(e, dict) and e.get("type") == "result"), {})
+            envelope = next((e for e in reversed(envelope) if isinstance(e, dict) and e.get("type") == "result"), None)
+        if not isinstance(envelope, dict):
+            outcome.errors.append("claude output has no result object")
+            outcome.engine_meta["stdout_tail"] = tail(stdout)
+            return outcome
 
         outcome.engine_meta.update({k: envelope.get(k) for k in
                                     ("subtype", "num_turns", "duration_ms", "duration_api_ms", "session_id")
                                     if k in envelope})
-        model_usage = envelope.get("modelUsage") or {}
-        if model_usage:
+        model_usage = envelope.get("modelUsage")
+        if isinstance(model_usage, dict) and model_usage:
             outcome.resolved_model = ", ".join(sorted(model_usage))
             outcome.engine_meta["model_usage"] = model_usage
-        usage = envelope.get("usage")
-        if isinstance(usage, dict):
-            outcome.usage = {"availability": "measured", "source": "claude result envelope",
-                             **{k: v for k, v in usage.items() if isinstance(v, (int, float))}}
+        outcome.usage = usage_from_counters(envelope.get("usage"), "claude result envelope")
         reported = envelope.get("total_cost_usd")
         outcome.cost = {
             "availability": "unavailable", "actual_usd": None,
             "note": "Actual billed cost is not exposed. With a subscription login, usage counts against plan limits.",
-            "reported_api_equivalent_usd": reported if isinstance(reported, (int, float)) else None,
+            "reported_api_equivalent_usd": (reported if isinstance(reported, (int, float))
+                                            and not isinstance(reported, bool) else None),
         }
 
         if envelope.get("is_error") or envelope.get("subtype") not in (None, "success"):
@@ -224,14 +226,35 @@ class ClaudeEngine(Engine):
                 outcome.warnings.append("structured output missing; findings were parsed from the text result")
             except (json.JSONDecodeError, TypeError):
                 structured = None
-        if not isinstance(structured, dict) or not isinstance(structured.get("findings"), list):
-            outcome.errors.append("claude did not return findings in the required structure")
+        problems = validate_review(structured)
+        if problems:
+            outcome.errors.append("claude returned an invalid review result: " + "; ".join(problems))
+            outcome.engine_meta["invalid_structured_output"] = structured
             outcome.engine_meta["result_tail"] = tail(str(envelope.get("result") or ""))
+            if isinstance(structured, dict) and isinstance(structured.get("findings"), list):
+                outcome.findings = structured["findings"]  # kept as rejected items for inspection
             return outcome
 
         outcome.findings = structured["findings"]
-        outcome.summary = structured.get("summary")
-        outcome.coverage_limitations = [str(x) for x in structured.get("coverage_limitations") or []]
-        if structured.get("review_complete") is False:
+        outcome.summary = structured["summary"]
+        outcome.coverage_limitations = list(structured["coverage_limitations"])
+        if structured["review_complete"] is False:
             outcome.warnings.append("claude reported that the review is not complete")
         return outcome
+
+
+def validate_review(structured) -> list[str]:
+    """Check the top level of the received result against FINDINGS_SCHEMA. Items are checked later."""
+    if not isinstance(structured, dict):
+        return [f"result is {type(structured).__name__}, not an object"]
+    expected = {"findings": list, "summary": str, "coverage_limitations": list, "review_complete": bool}
+    problems = []
+    for key, kind in expected.items():
+        if key not in structured:
+            problems.append(f"missing {key}")
+        elif not isinstance(structured[key], kind):
+            problems.append(f"{key} is {type(structured[key]).__name__}, expected {kind.__name__}")
+    limits = structured.get("coverage_limitations")
+    if isinstance(limits, list) and not all(isinstance(x, str) for x in limits):
+        problems.append("coverage_limitations must contain only strings")
+    return problems

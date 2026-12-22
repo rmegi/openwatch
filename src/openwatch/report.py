@@ -34,6 +34,16 @@ def severity_text(sev: dict) -> str:
     return f"{label} ({sev['scale']} scale)" if label else "severity not given"
 
 
+def integrity_text(integrity: dict) -> str:
+    value = integrity.get("source_unchanged")
+    if value is True:
+        return "yes (verified)"
+    if value is False:
+        return "NO, the review changed the source: " + "; ".join(integrity.get("problems") or [])
+    error = integrity.get("verification_error")
+    return "unknown, not verified" + (f" ({error})" if error else "")
+
+
 def usage_text(usage: dict) -> str:
     if usage.get("availability") != "measured":
         return f"unavailable ({usage.get('note', 'not reported')})"
@@ -102,7 +112,7 @@ def render_report(result: dict) -> str:
             f"- Started {timing['started_at']}, ended {timing['ended_at']}, "
             f"engine time {timing['engine_duration_s'] if timing['engine_duration_s'] is not None else '?'}s",
             f"- Exit code: {proc['exit_code']}; timed out: {proc['timed_out']}; cancelled: {proc['cancelled']}",
-            f"- Source unchanged by review: {result['integrity']['source_unchanged']}",
+            f"- Source unchanged by review: {integrity_text(result['integrity'])}",
             f"- Usage: {usage_text(result['usage'])}",
             f"- Cost: {cost_text(result['cost'])}",
             f"- Run ID: `{result['run_id']}`; attempt `{result['attempt_id']}`", ""]
