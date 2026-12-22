@@ -1,0 +1,22 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "pr-reviewer"
+version = "0.1.0"
+description = "Run Codex and Claude reviews of a pull request against an isolated snapshot and keep comparable results."
+requires-python = ">=3.11"
+dependencies = []
+
+[project.optional-dependencies]
+dev = ["pytest>=8"]
+
+[project.scripts]
+pr-reviewer = "pr_reviewer.cli:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/pr_reviewer"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
