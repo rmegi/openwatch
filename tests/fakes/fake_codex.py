@@ -11,6 +11,12 @@ args = sys.argv[1:]
 if args[:1] == ["--version"]:
     print("codex-cli 0.0.0-fake")
     sys.exit(0)
+if "--help" in args:
+    if args[:2] == ["exec", "review"]:
+        print("--base --json --ephemeral -o, --output-last-message")
+    else:
+        print("-s, --sandbox <SANDBOX_MODE>")
+    sys.exit(0)
 if args[:2] == ["login", "status"]:
     if MODE == "logged_out":
         print("Not logged in", file=sys.stderr)

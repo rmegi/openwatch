@@ -94,6 +94,9 @@ class CodexEngine(Engine):
             "workflow": "codex exec review --base (native review)",
             "prompt": {"version": "codex-native", "custom_instructions": None},
             "rules_version": None,
+            "rules_note": ("review rules were given but not applied: native Codex review takes no custom "
+                           "policy here, so both engines are not getting the same guidance") if ctx.rules else None,
+            "pr_description": "not used by native review",
             "tools": {"sandbox": "read-only", "network": "blocked by read-only sandbox",
                       "session_persistence": "ephemeral"},
         }

@@ -33,8 +33,20 @@ def unavailable(note: str) -> dict:
 @dataclass
 class PRInfo:
     title: str
-    body: str
+    body: str | None  # None: deliberately withheld (e.g. historical case)
     url: str | None
+
+
+@dataclass
+class Rules:
+    """A versioned review policy appended to the engine's instructions."""
+    name: str
+    text: str
+    sha256: str
+
+    @property
+    def version(self) -> str:
+        return f"{self.name}@{self.sha256[:12]}"
 
 
 @dataclass
@@ -46,6 +58,7 @@ class EngineContext:
     effort: str | None
     timeout_s: float
     cancel_event: threading.Event | None = None
+    rules: Rules | None = None
 
 
 @dataclass

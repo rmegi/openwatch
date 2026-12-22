@@ -41,7 +41,9 @@ def ensure_github_cache(owner: str, repo: str, shas: list[str], pr_number: int |
                         cache_root: Path | None = None) -> Path:
     """Keep a bare mirror of the GitHub repository that contains the requested commits."""
     cache = (cache_root or default_cache_root()) / owner / f"{repo}.git"
-    url = f"https://github.com/{owner}/{repo}.git"
+    # Overridable so tests (or a GitHub Enterprise host) can point at another git server.
+    url = os.environ.get("OPENWATCH_GIT_URL_TEMPLATE", "https://github.com/{owner}/{repo}.git").format(
+        owner=owner, repo=repo)
     if not cache.exists():
         cache.parent.mkdir(parents=True, exist_ok=True)
         run_simple(["git", *git_auth_args(), "clone", "--bare", "--quiet", url, str(cache)], timeout_s=1800)

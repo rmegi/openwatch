@@ -13,6 +13,7 @@ from pathlib import Path
 
 from . import RESULT_SCHEMA_VERSION, __version__
 from .engines import Engine, EngineContext, EngineOutcome, PRInfo
+from .engines.base import Rules
 from .normalize import normalize_findings
 from .procs import utc_now
 from .report import write_report
@@ -32,14 +33,15 @@ class ReviewTarget:
     pr_number: int | None
     pr_url: str | None
     title: str
-    body: str
+    body: str | None           # None: withheld from the engine
     base_sha: str
     head_sha: str
-    revision_source: str       # "pr-latest" or "explicit"
+    revision_source: str       # "pr-latest", "explicit" or "case"
     git_source: Path           # local repository that contains both commits
     base_ref_name: str | None = None
     head_ref_name: str | None = None
     pr_latest_head_sha: str | None = None
+    case_id: str | None = None
 
 
 def new_run_id(engine: str) -> str:
@@ -71,7 +73,7 @@ def _write_json(path: Path, data) -> None:
 
 def run_review(target: ReviewTarget, engine: Engine, runs_dir: Path, *, model: str | None = None,
                effort: str | None = None, timeout_s: float = 1800,
-               cancel_event: threading.Event | None = None) -> Path:
+               cancel_event: threading.Event | None = None, rules: Rules | None = None) -> Path:
     run_id = new_run_id(engine.name)
     # Engines run inside the snapshot, so every path handed to them must be absolute.
     run_dir = runs_dir.resolve() / run_id
@@ -82,6 +84,7 @@ def run_review(target: ReviewTarget, engine: Engine, runs_dir: Path, *, model: s
     manifest = {
         "schema_version": RESULT_SCHEMA_VERSION, "tool_version": __version__,
         "run_id": run_id, "attempt_id": str(uuid.uuid4()), "created_at": started_at,
+        "case_id": target.case_id,
         "repository": target.repository,
         "pr": {"number": target.pr_number, "url": target.pr_url, "title": target.title,
                "base_ref_name": target.base_ref_name, "head_ref_name": target.head_ref_name,
@@ -109,7 +112,7 @@ def run_review(target: ReviewTarget, engine: Engine, runs_dir: Path, *, model: s
             "path": "snapshot"}
         ctx = EngineContext(snapshot=snapshot, pr=PRInfo(target.title, target.body, target.pr_url),
                             raw_dir=raw_dir, model=model, effort=effort, timeout_s=timeout_s,
-                            cancel_event=cancel_event)
+                            cancel_event=cancel_event, rules=rules)
         manifest["engine"].update(engine.describe(ctx))
         _write_json(run_dir / "manifest.json", manifest)
 
@@ -132,7 +135,7 @@ def run_review(target: ReviewTarget, engine: Engine, runs_dir: Path, *, model: s
     proc = outcome.proc if outcome else None
     result = {
         "schema_version": RESULT_SCHEMA_VERSION,
-        "run_id": run_id, "attempt_id": manifest["attempt_id"],
+        "run_id": run_id, "attempt_id": manifest["attempt_id"], "case_id": target.case_id,
         "status": status, "status_reasons": reasons,
         "repository": target.repository, "pr": manifest["pr"], "revisions": manifest["revisions"],
         "snapshot_id": snapshot.snapshot_id if snapshot else None,

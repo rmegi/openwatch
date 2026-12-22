@@ -11,6 +11,13 @@ args = sys.argv[1:]
 if args[:1] == ["--version"]:
     print("9.9.9 (Claude Code, fake)")
     sys.exit(0)
+if args[:2] == ["auth", "status"]:
+    print(json.dumps({"loggedIn": MODE != "logged_out", "authMethod": "claude.ai",
+                      "email": "someone@example.com"}))
+    sys.exit(0 if MODE != "logged_out" else 1)
+if args[:1] == ["--help"]:
+    print("--json-schema --permission-mode --allowedTools --tools --strict-mcp-config --no-session-persistence")
+    sys.exit(0)
 
 prompt = sys.stdin.read()
 if os.environ.get("FAKE_PROMPT_OUT"):
