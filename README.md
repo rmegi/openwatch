@@ -137,3 +137,5 @@ head commits, with no remote and no other branches.
 
 The tests use stand-in `gh`, `codex` and `claude` executables (`tests/fakes/`) and local git
 repositories. They make no network calls and use no paid model. CI runs them on Linux and macOS.
+
+<!-- openwatch smoke test 2026-12-27T17:34:53Z -->
