@@ -19,6 +19,8 @@ if args[:1] == ["--help"]:
     print("--json-schema --permission-mode --allowedTools --tools --strict-mcp-config --no-session-persistence")
     sys.exit(0)
 
+if MODE == "hang_before_read":  # never reads stdin, so a large prompt fills the pipe
+    time.sleep(600)
 prompt = sys.stdin.read()
 if os.environ.get("FAKE_PROMPT_OUT"):
     with open(os.environ["FAKE_PROMPT_OUT"], "w") as fh:
@@ -52,9 +54,35 @@ if MODE == "is_error":
     print(json.dumps(envelope(is_error=True, result="Invalid API key · Please run /login",
                               subtype="error_during_execution")))
     sys.exit(1)
-if MODE == "modify":
+if MODE in ("modify", "break_git"):
     with open("b.py", "w") as fh:
         fh.write("changed\n")
+if MODE == "break_git":  # makes the post-review integrity check itself fail
+    with open(os.path.join(".git", "HEAD"), "w") as fh:
+        fh.write("garbage\n")
+
+# Received results that skip the schema; written exactly as given.
+RAW = {
+    "missing_fields": {"findings": []},
+    "string_bool": {"findings": [], "summary": "Could not finish.", "coverage_limitations": [],
+                    "review_complete": "false"},
+    "object_summary": {"findings": [], "summary": {"unexpected": "object"}, "coverage_limitations": [],
+                       "review_complete": True},
+    "bad_limits": {"findings": [], "summary": "ok", "coverage_limitations": [{"x": 1}], "review_complete": True},
+    "not_object": ["findings"],
+    "findings_bad_summary": {"findings": [FINDING], "summary": 42, "coverage_limitations": [],
+                             "review_complete": True},
+}
+if MODE in RAW:
+    print(json.dumps(envelope(structured=RAW[MODE])))
+    sys.exit(0)
+if MODE in ("empty_usage", "bool_usage"):
+    env = envelope(structured={"findings": [], "summary": "ok", "coverage_limitations": [],
+                               "review_complete": True})
+    env["usage"] = {} if MODE == "empty_usage" else {"input_tokens": True, "service_tier": "standard"}
+    env["total_cost_usd"] = True if MODE == "bool_usage" else env["total_cost_usd"]
+    print(json.dumps(env))
+    sys.exit(0)
 
 structured = {
     "findings": {"findings": [FINDING]}, "modify": {"findings": [FINDING]},

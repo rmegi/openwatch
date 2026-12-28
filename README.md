@@ -103,11 +103,26 @@ Global options go before the command: `openwatch --runs-dir /data/runs list`.
 
 Status is one of `completed`, `partial`, `failed` or `cancelled`. A zero exit code is not enough for
 `completed`: authentication errors, timeouts, empty or invalid output, and unparseable findings all
-produce `failed` or `partial`, never a clean review. If the engine changed the snapshot, the run is
-`partial` and the report says so.
+produce `failed` or `partial`, never a clean review. Specifically:
 
-Usage is `measured` only when the engine reported real numbers. Codex review mode (0.179) reports
-zero for every token count, so its usage is recorded as unavailable. Actual cost is unavailable for
+- **Codex** must emit `turn.completed` and write its final message file; otherwise the run failed.
+  Native review gives only rendered text, so a review with no findings section counts as clean only
+  when the message positively says nothing was found (for example "did not find any bugs" or "the
+  patch looks correct") and says nothing about being unable to finish. Anything else is `partial`
+  and needs a human to read the original output.
+- **Claude** must return `findings` (list), `summary` (string), `coverage_limitations` (list of
+  strings) and `review_complete` (boolean). Missing or wrongly typed fields fail the run; the
+  received result and its findings stay in diagnostics.
+- If the report cannot be rendered, the run is recorded as `failed` with the error, and a minimal
+  `report.md` says so.
+- `integrity.source_unchanged` is `true` or `false` only when the check completed; if the check
+  itself fails it is `null` (unknown) and the run is `partial`.
+- Timeouts and Ctrl-C also apply while the prompt is being sent, and queued engines that have not
+  started are not launched after cancellation.
+
+Usage is `measured` only when the engine reported real numeric counters (booleans excluded); empty
+or all-zero usage is unavailable. Codex review mode (0.179) reports zero for every token count, so
+its usage is recorded as unavailable. Actual cost is unavailable for
 both engines under a subscription login; Claude's API-equivalent estimate is kept separately and
 labelled as an estimate.
 

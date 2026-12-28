@@ -7,7 +7,7 @@ import re
 import subprocess
 
 from ..procs import ProcResult
-from .base import Engine, EngineContext, EngineOutcome, tail, unavailable
+from .base import Engine, EngineContext, EngineOutcome, tail, unavailable, usage_from_counters
 
 FINDING_LINE_RE = re.compile(r"^- (?P<title>.+) — (?P<path>.+?):(?P<start>\d+)(?:-(?P<end>\d+))?\s*$")
 PRIORITY_RE = re.compile(r"^\[(P\d)\]\s*")
@@ -129,11 +129,13 @@ class CodexEngine(Engine):
         usage_total: dict[str, int] = {}
         agent_messages: list[str] = []
         structured = None
+        turn_completed = False
         for event in events:
             etype = event.get("type") if isinstance(event, dict) else None
-            if etype == "turn.completed" and isinstance(event.get("usage"), dict):
-                for key, val in event["usage"].items():
-                    if isinstance(val, int):
+            if etype == "turn.completed":
+                turn_completed = True
+                for key, val in (event.get("usage") or {}).items():
+                    if isinstance(val, int) and not isinstance(val, bool):
                         usage_total[key] = usage_total.get(key, 0) + val
             elif etype in ("error", "turn.failed"):
                 msg = event.get("message") or (event.get("error") or {}).get("message") or json.dumps(event)
@@ -151,50 +153,102 @@ class CodexEngine(Engine):
         outcome.engine_meta["event_types"] = sorted({e.get("type") for e in events
                                                      if isinstance(e, dict) and e.get("type")})
 
-        if usage_total and any(usage_total.values()):
-            outcome.usage = {"availability": "measured", "source": "codex turn.completed events",
-                             **usage_total}
-        elif usage_total:
-            # `codex exec review` (0.179) reports all-zero usage; treating that as measured would be false.
-            outcome.usage = {"availability": "unavailable",
-                             "note": "codex reported zero for every token count, so the real usage is unknown",
-                             "reported": usage_total}
+        outcome.usage = usage_from_counters(usage_total, "codex turn.completed events")
         outcome.cost = {"availability": "unavailable", "actual_usd": None,
                         "note": "Codex does not report a per-run price; ChatGPT plan usage counts against plan limits."}
 
         last_path = ctx.raw_dir / "last_message.md"
         final_text = last_path.read_text(errors="replace") if last_path.exists() else ""
-        if not final_text.strip() and agent_messages:
-            final_text = agent_messages[-1]
+        outcome.engine_meta["completion_evidence"] = {
+            "turn_completed_event": turn_completed,
+            "final_message_file": bool(final_text.strip()),
+            "agent_messages": len(agent_messages),
+        }
+        if agent_messages:
+            outcome.engine_meta["last_agent_message"] = tail(agent_messages[-1], 2000)
 
-        if structured is not None:
-            outcome.finding_format = "codex-structured"
-            outcome.findings = list(structured.get("findings") or [])
-            outcome.summary = structured.get("overall_explanation")
-            outcome.engine_meta["overall_correctness"] = structured.get("overall_correctness")
-            outcome.engine_meta["overall_confidence_score"] = structured.get("overall_confidence_score")
+        # Completion evidence: Codex emits turn.completed when the turn finishes and writes the
+        # final message file (-o) only at the end. Without both, the review did not finish.
+        if proc.timed_out or proc.cancelled:
             return outcome
-
-        outcome.finding_format = "codex-text"
+        if not turn_completed:
+            outcome.errors.append("codex did not report turn.completed; the review did not finish")
         if not final_text.strip():
-            if proc.exit_code == 0 and not proc.timed_out:
-                outcome.errors.append("codex produced no review output")
+            outcome.errors.append("codex wrote no final review message")
+        if outcome.errors:
             outcome.engine_meta["stderr_tail"] = tail(proc.stderr())
             return outcome
+
+        if structured is not None:
+            return self._from_structured(outcome, structured)
+
+        outcome.finding_format = "codex-text"
         if final_text.strip() == NO_RESPONSE:
             outcome.errors.append(f"codex: {NO_RESPONSE}")
             return outcome
         findings, unparsed = parse_review_text(final_text)
         outcome.findings = findings
+        header = FINDINGS_HEADER_RE.search(final_text)
+        outcome.summary = (final_text[:header.start()] if header else final_text).strip() or None
         if unparsed:
             outcome.warnings.append(f"{len(unparsed)} finding-like line(s) could not be parsed; "
                                     "see diagnostics and the original output")
             outcome.engine_meta["unparsed_lines"] = unparsed
-        header = FINDINGS_HEADER_RE.search(final_text)
-        outcome.summary = (final_text[:header.start()] if header else final_text).strip() or None
         if header and not findings:
             outcome.warnings.append("review output announces findings but none could be parsed")
+        if not header:
+            # No findings section. Accept a clean review only on a positive no-issues verdict.
+            verdict = classify_clean_verdict(final_text)
+            outcome.engine_meta["clean_verdict"] = verdict
+            if verdict != "clean":
+                outcome.warnings.append(
+                    "codex returned no findings section and its message is not a recognized "
+                    "no-issues verdict, so a clean review could not be confirmed; read the original output")
+        return outcome
+
+    @staticmethod
+    def _from_structured(outcome: EngineOutcome, structured: dict) -> EngineOutcome:
+        outcome.finding_format = "codex-structured"
+        findings = structured.get("findings")
+        correctness = structured.get("overall_correctness")
+        outcome.engine_meta["overall_correctness"] = correctness
+        outcome.engine_meta["overall_confidence_score"] = structured.get("overall_confidence_score")
+        explanation = structured.get("overall_explanation")
+        outcome.summary = explanation if isinstance(explanation, str) else None
+        if not isinstance(findings, list):
+            outcome.errors.append("codex structured review has no findings list")
+            return outcome
+        outcome.findings = findings
+        if not isinstance(correctness, str) or not correctness.strip():
+            outcome.warnings.append("codex structured review has no overall_correctness verdict")
         return outcome
 
 
-__all__ = ["CodexEngine", "parse_review_text", "unavailable"]
+# A zero-finding text review is accepted only when it positively states that nothing was found,
+# and says nothing about being unable to finish. Anything else stays partial for a human to read.
+CLEAN_VERDICT_RE = re.compile(
+    r"\b(?:did not|didn't|could not|couldn't)\s+(?:find|identify|spot|see)\s+any\b"
+    r"|\b(?:found|identified|there (?:are|were)|has|have)\s+no\b[^.\n]{0,60}\b(?:bugs?|issues?|problems?|"
+    r"regressions?|defects?|findings?|concerns?)\b"
+    r"|\bno\s+(?:discrete|actionable|blocking|correctness|significant)?\s*(?:bugs?|issues?|problems?|"
+    r"regressions?|defects?|findings?)\b"
+    r"|\b(?:patch|change|diff|code)\s+(?:looks|is|appears|seems)\s+(?:correct|good|fine|sound)\b",
+    re.IGNORECASE)
+INCOMPLETE_RE = re.compile(
+    r"\b(?:could not|couldn't|unable to|was not able|wasn't able|not able to|failed to|cannot|can't)\s+"
+    r"(?:complete|finish|access|read|open|inspect|review|run|load|determine)\b"
+    r"|\b(?:inaccessible|permission denied|timed out|ran out of)\b"
+    r"|\b(?:I will|I'll|I am going to|let me|next,? I)\b",
+    re.IGNORECASE)
+
+
+def classify_clean_verdict(text: str) -> str:
+    """Return 'clean', 'incomplete' or 'unrecognized' for a review message with no findings section."""
+    if INCOMPLETE_RE.search(text):
+        return "incomplete"
+    if CLEAN_VERDICT_RE.search(text):
+        return "clean"
+    return "unrecognized"
+
+
+__all__ = ["CodexEngine", "classify_clean_verdict", "parse_review_text", "unavailable"]

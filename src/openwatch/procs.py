@@ -75,12 +75,40 @@ def _terminate(proc: subprocess.Popen) -> None:
             continue
 
 
+STDIN_CHUNK = 64 * 1024
+WRITER_JOIN_S = 5.0
+
+
+def _feed_stdin(pipe, data: bytes, state: dict) -> None:
+    """Write stdin in a helper thread so a child that does not read cannot block the timeout loop."""
+    try:
+        for start in range(0, len(data), STDIN_CHUNK):
+            pipe.write(data[start:start + STDIN_CHUNK])
+            state["written"] = start + min(STDIN_CHUNK, len(data) - start)
+        pipe.close()
+        state["complete"] = True
+    except (BrokenPipeError, OSError, ValueError) as exc:
+        # The child exited or was stopped before reading everything; record it for diagnostics.
+        state["error"] = f"{type(exc).__name__}: {exc}"
+        try:
+            pipe.close()
+        except (BrokenPipeError, OSError, ValueError):
+            pass
+
+
 def run_process(argv: list[str], cwd: str | Path, stdout_path: Path, stderr_path: Path,
                 timeout_s: float, env: dict | None = None, stdin_text: str | None = None,
                 cancel_event: threading.Event | None = None) -> ProcResult:
     started_at = utc_now()
     t0 = time.monotonic()
+    if cancel_event is not None and cancel_event.is_set():
+        stdout_path.touch()
+        stderr_path.touch()
+        return ProcResult(argv, None, False, True, started_at, utc_now(), 0.0, stdout_path, stderr_path,
+                          extra={"launched": False})
     timed_out = cancelled = False
+    stdin_state: dict = {"written": 0, "complete": stdin_text is None, "error": None}
+    writer: threading.Thread | None = None
     with open(stdout_path, "wb") as out, open(stderr_path, "wb") as err:
         try:
             proc = subprocess.Popen(
@@ -92,11 +120,9 @@ def run_process(argv: list[str], cwd: str | Path, stdout_path: Path, stderr_path
             return ProcResult(argv, None, False, False, started_at, utc_now(),
                               time.monotonic() - t0, stdout_path, stderr_path, launch_error=str(exc))
         if stdin_text is not None:
-            try:
-                proc.stdin.write(stdin_text.encode())
-                proc.stdin.close()
-            except BrokenPipeError:
-                pass
+            writer = threading.Thread(target=_feed_stdin, args=(proc.stdin, stdin_text.encode(), stdin_state),
+                                      name="openwatch-stdin", daemon=True)
+            writer.start()
         deadline = t0 + timeout_s
         while True:
             try:
@@ -111,5 +137,20 @@ def run_process(argv: list[str], cwd: str | Path, stdout_path: Path, stderr_path
                     timed_out = True
                     _terminate(proc)
                     break
+        if writer is not None:
+            # The child is gone, so its end of the pipe is closed and a blocked write fails promptly.
+            writer.join(WRITER_JOIN_S)
+            if writer.is_alive():
+                # Closing here could block on the writer's buffer lock; the daemon thread is abandoned.
+                stdin_state["error"] = stdin_state["error"] or "stdin writer did not stop"
+            else:
+                try:
+                    proc.stdin.close()
+                except (BrokenPipeError, OSError, ValueError):
+                    pass
+    extra = {"launched": True}
+    if stdin_text is not None:
+        extra["stdin"] = {"bytes": len(stdin_text.encode()), "written": stdin_state["written"],
+                          "complete": stdin_state["complete"], "error": stdin_state["error"]}
     return ProcResult(argv, proc.returncode, timed_out, cancelled, started_at, utc_now(),
-                      round(time.monotonic() - t0, 3), stdout_path, stderr_path)
+                      round(time.monotonic() - t0, 3), stdout_path, stderr_path, extra=extra)

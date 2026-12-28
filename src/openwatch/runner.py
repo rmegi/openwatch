@@ -16,7 +16,7 @@ from .engines import Engine, EngineContext, EngineOutcome, PRInfo
 from .engines.base import Rules
 from .normalize import normalize_findings
 from .procs import utc_now
-from .report import write_report
+from .report import render_report
 from .snapshot import Snapshot, compare_fingerprints, fingerprint, prepare_snapshot
 
 COMPLETED, PARTIAL, FAILED, CANCELLED = "completed", "partial", "failed", "cancelled"
@@ -49,21 +49,40 @@ def new_run_id(engine: str) -> str:
     return f"{stamp}-{engine}-{secrets.token_hex(3)}"
 
 
-def decide_status(outcome: EngineOutcome | None, integrity_problems: list[str],
-                  rejected: list, setup_error: str | None) -> tuple[str, list[str]]:
+@dataclass
+class Integrity:
+    """Whether the review left the snapshot unchanged, and whether that was actually verified."""
+    verified: bool = False
+    problems: list[str] | None = None
+    error: str | None = None
+
+    @property
+    def source_unchanged(self) -> bool | None:
+        if not self.verified:
+            return None  # unknown: never claim "unchanged" without a completed check
+        return not self.problems
+
+    def to_dict(self) -> dict:
+        return {"source_unchanged": self.source_unchanged, "verified": self.verified,
+                "problems": self.problems or [], "verification_error": self.error}
+
+
+def decide_status(outcome: EngineOutcome | None, integrity: Integrity, rejected: list,
+                  setup_error: str | None) -> tuple[str, list[str]]:
     """One status policy for every engine. A clean exit alone never means `completed`."""
+    if outcome is not None and (outcome.cancelled or (outcome.proc is not None and outcome.proc.cancelled)):
+        return CANCELLED, list(outcome.errors) or ["cancelled"]
     if setup_error:
         return FAILED, [setup_error]
     assert outcome is not None
-    proc = outcome.proc
-    if proc is not None and proc.cancelled:
-        return CANCELLED, list(outcome.errors)
     if outcome.errors:
         return FAILED, list(outcome.errors)
     reasons = list(outcome.warnings)
     if rejected:
         reasons.append(f"{len(rejected)} finding(s) could not be normalized; kept in diagnostics")
-    reasons += [f"source integrity: {p}" for p in integrity_problems]
+    if not integrity.verified:
+        reasons.append(f"source integrity could not be verified: {integrity.error or 'check did not run'}")
+    reasons += [f"source integrity: {p}" for p in integrity.problems or []]
     return (PARTIAL, reasons) if reasons else (COMPLETED, [])
 
 
@@ -100,25 +119,34 @@ def run_review(target: ReviewTarget, engine: Engine, runs_dir: Path, *, model: s
 
     outcome: EngineOutcome | None = None
     snapshot: Snapshot | None = None
-    integrity: list[str] = []
+    integrity = Integrity()
     setup_error = None
     findings: list[dict] = []
     rejected: list[dict] = []
     crash = None
     try:
-        snapshot = prepare_snapshot(target.git_source, target.base_sha, target.head_sha, run_dir / "snapshot")
-        manifest["revisions"]["merge_base"] = snapshot.merge_base_sha
-        manifest["snapshot"] = {k: v for k, v in snapshot.to_dict().items() if k != "path"} | {
-            "path": "snapshot"}
-        ctx = EngineContext(snapshot=snapshot, pr=PRInfo(target.title, target.body, target.pr_url),
-                            raw_dir=raw_dir, model=model, effort=effort, timeout_s=timeout_s,
-                            cancel_event=cancel_event, rules=rules)
-        manifest["engine"].update(engine.describe(ctx))
-        _write_json(run_dir / "manifest.json", manifest)
+        if cancel_event is not None and cancel_event.is_set():
+            # Queued work cancelled before it began: do not prepare a snapshot or start an engine.
+            outcome = EngineOutcome.cancelled_before_start(engine.finding_format)
+        else:
+            snapshot = prepare_snapshot(target.git_source, target.base_sha, target.head_sha,
+                                        run_dir / "snapshot")
+            manifest["revisions"]["merge_base"] = snapshot.merge_base_sha
+            manifest["snapshot"] = {k: v for k, v in snapshot.to_dict().items() if k != "path"} | {
+                "path": "snapshot"}
+            ctx = EngineContext(snapshot=snapshot, pr=PRInfo(target.title, target.body, target.pr_url),
+                                raw_dir=raw_dir, model=model, effort=effort, timeout_s=timeout_s,
+                                cancel_event=cancel_event, rules=rules)
+            manifest["engine"].update(engine.describe(ctx))
+            _write_json(run_dir / "manifest.json", manifest)
 
-        before = fingerprint(snapshot.path)
-        outcome = engine.run(ctx)
-        integrity = compare_fingerprints(before, fingerprint(snapshot.path))
+            before = fingerprint(snapshot.path)
+            outcome = engine.run(ctx)
+            try:
+                integrity = Integrity(verified=True,
+                                      problems=compare_fingerprints(before, fingerprint(snapshot.path)))
+            except Exception as exc:  # noqa: BLE001 - an unverifiable source is "unknown", not "unchanged"
+                integrity = Integrity(verified=False, error=f"{type(exc).__name__}: {exc}")
         if outcome.findings and not outcome.errors:
             findings, rejected = normalize_findings(engine.name, outcome.finding_format,
                                                     outcome.findings, snapshot.path)
@@ -144,9 +172,8 @@ def run_review(target: ReviewTarget, engine: Engine, runs_dir: Path, *, model: s
                    "engine_duration_s": proc.duration_s if proc else None},
         "process": {"argv": proc.argv if proc else None, "exit_code": proc.exit_code if proc else None,
                     "timed_out": proc.timed_out if proc else False,
-                    "cancelled": proc.cancelled if proc else False},
-        "integrity": {"source_unchanged": not integrity if snapshot and outcome else None,
-                      "problems": integrity},
+                    "cancelled": bool(outcome and outcome.cancelled) or bool(proc and proc.cancelled)},
+        "integrity": integrity.to_dict(),
         "coverage": {"limitations": BASE_LIMITATIONS + (outcome.coverage_limitations if outcome else []),
                      "changed_files": snapshot.changed_files if snapshot else []},
         "summary": outcome.summary if outcome else None,
@@ -161,9 +188,28 @@ def run_review(target: ReviewTarget, engine: Engine, runs_dir: Path, *, model: s
                         "traceback": crash},
         "raw_files": sorted(str(p.relative_to(run_dir)) for p in raw_dir.iterdir()),
     }
+    # Render before saving, so result.json never claims success for a run whose report failed.
+    try:
+        report_text = render_report(result)
+    except Exception as exc:  # noqa: BLE001
+        result["status"] = FAILED
+        result["status_reasons"] = [f"report generation failed ({type(exc).__name__}: {exc}); "
+                                    "the review output was not verified as presentable"] + result["status_reasons"]
+        result["diagnostics"]["report_error"] = traceback.format_exc()
+        report_text = fallback_report(result)
     _write_json(run_dir / "result.json", result)
-    write_report(run_dir, result)
+    (run_dir / "report.md").write_text(report_text)
     return run_dir
+
+
+def fallback_report(result: dict) -> str:
+    """Minimal report used when normal rendering fails; it must not depend on engine output."""
+    lines = [f"# Review run {result['run_id']}", "",
+             f"❌ **{result['status'].upper()}**: the report could not be rendered. "
+             "This is not a clean review.", "", "Reasons:"]
+    lines += [f"- {r}" for r in result["status_reasons"]]
+    lines += ["", "Inspect `result.json` (diagnostics.report_error) and the original output in `raw/`.", ""]
+    return "\n".join(lines)
 
 
 def load_result(runs_dir: Path, run_id: str) -> dict:

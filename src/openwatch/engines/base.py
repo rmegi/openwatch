@@ -30,6 +30,27 @@ def unavailable(note: str) -> dict:
     return {"availability": "unavailable", "note": note}
 
 
+def usage_from_counters(raw, source: str) -> dict:
+    """Label usage `measured` only when real numeric counters are present.
+
+    Booleans are not counters. Empty or all-zero usage is `unavailable`, with what was
+    reported kept for inspection.
+    """
+    counters = {}
+    if isinstance(raw, dict):
+        counters = {k: v for k, v in raw.items()
+                    if isinstance(v, (int, float)) and not isinstance(v, bool)}
+    if not counters:
+        result = unavailable("engine reported no numeric usage counters")
+    elif not any(counters.values()):
+        result = unavailable("engine reported zero for every usage counter, so real usage is unknown")
+    else:
+        return {"availability": "measured", "source": source, **counters}
+    if raw:
+        result["reported"] = raw
+    return result
+
+
 @dataclass
 class PRInfo:
     title: str
@@ -74,6 +95,12 @@ class EngineOutcome:
     cost: dict = field(default_factory=lambda: unavailable("engine did not report cost"))
     resolved_model: str | None = None
     engine_meta: dict = field(default_factory=dict)
+    cancelled: bool = False  # set when cancelled before or during the engine process
+
+    @classmethod
+    def cancelled_before_start(cls, finding_format: str) -> "EngineOutcome":
+        return cls(proc=None, finding_format=finding_format, cancelled=True,
+                   errors=["cancelled before the engine started"])
 
 
 class Engine(ABC):
@@ -108,6 +135,8 @@ class Engine(ABC):
         """Turn the captured output into an outcome without altering what the engine said."""
 
     def run(self, ctx: EngineContext) -> EngineOutcome:
+        if ctx.cancel_event is not None and ctx.cancel_event.is_set():
+            return EngineOutcome.cancelled_before_start(self.finding_format)
         problems = self.preflight()
         if problems:
             return EngineOutcome(proc=None, finding_format=self.finding_format, errors=problems)
@@ -117,10 +146,15 @@ class Engine(ABC):
         proc = run_process(argv, cwd=ctx.snapshot.path, stdout_path=ctx.raw_dir / "stdout.txt",
                            stderr_path=ctx.raw_dir / "stderr.txt", timeout_s=ctx.timeout_s,
                            stdin_text=stdin_text, cancel_event=ctx.cancel_event)
+        if proc.cancelled and not proc.extra.get("launched", True):
+            outcome = EngineOutcome.cancelled_before_start(self.finding_format)
+            outcome.proc = proc
+            return outcome
         if proc.launch_error:
             return EngineOutcome(proc=proc, finding_format=self.finding_format,
                                  errors=[f"could not start {argv[0]}: {proc.launch_error}"])
         outcome = self.interpret(ctx, proc)
+        outcome.cancelled = proc.cancelled
         if proc.timed_out:
             outcome.errors.insert(0, f"timed out after {ctx.timeout_s:g}s; process was stopped")
         elif proc.cancelled:
