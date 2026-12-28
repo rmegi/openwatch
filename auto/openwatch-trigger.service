@@ -1,0 +1,16 @@
+[Unit]
+Description=openwatch private-URL trigger
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/root/openwatch
+Environment=PATH=/root/.local/bin:/usr/local/bin:/usr/bin:/bin
+Environment=HOME=/root
+ExecStart=/root/openwatch/.venv/bin/python /root/openwatch/auto/server.py
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
